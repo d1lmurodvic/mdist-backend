@@ -24,6 +24,7 @@ import { createDashboardService } from './dashboard.js';
 import { createTaxService } from './tax.js';
 import { createAccountantService } from './accountants.js';
 import { createSettingsService } from './settings.js';
+import { createOwnerService } from './owner.js';
 import { createDemoDataService } from './demoData.js';
 
 export function createServices({ db, config, overrides = {} }) {
@@ -66,6 +67,7 @@ export function createServices({ db, config, overrides = {} }) {
     tax: createTaxService({ db, engine }),
     accountants: createAccountantService({ db, engine }),
     settings: createSettingsService({ db, config, notifications }),
+    owner: createOwnerService({ db, config }),
     demoData: createDemoDataService({ db, ledger, invoices, documents, storage }),
     ...overrides,
   };

@@ -59,6 +59,7 @@ export function createApiV1Router({ db, config, services, rateLimiter }) {
   router.use('/users', final.users);
   router.use('/companies', final.companies);
   router.use('/members', final.members);
+  router.use('/owner', final.owner);
   router.use('/dashboard', final.dashboard);
   router.use('/financials', final.financials);
   router.use('/reports', final.reports);

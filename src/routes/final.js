@@ -43,6 +43,8 @@ export function createFinalRouters({ services, config }) {
     .post('/current/demo-data', ...owner, validateBody(schemas.empty), settings.loadDemo)
     .delete('/current/demo-data', ...owner, settings.removeDemo);
 
+  const ownerRouter = createRouter().get('/overview', ...owner, (req) => ({ data: services.owner.overview(req.tenant.companyId) }));
+
   const members = createRouter().patch('/:memberId', ...owner, validateBody(schemas.memberUpdate), settings.updateMember);
 
   const dashboard = createRouter()
@@ -98,5 +100,5 @@ export function createFinalRouters({ services, config }) {
     .patch('/requests/:requestId', ...tenant, validateBody(schemas.accountantUpdate), engagement.updateRequest)
     .get('/share-scope', ...tenant, engagement.shareScope);
 
-  return { users, companies, members, dashboard, financials, reports, forecast, ai: aiRouter, tax, notifications, accountants };
+  return { users, companies, members, owner: ownerRouter, dashboard, financials, reports, forecast, ai: aiRouter, tax, notifications, accountants };
 }
