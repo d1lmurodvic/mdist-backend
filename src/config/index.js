@@ -124,9 +124,21 @@ const envSchema = z.object({
   DOCUMENT_AI_EXPENSE_PROCESSOR_ID: z.string().default(''),
   GOOGLE_APPLICATION_CREDENTIALS: z.string().default(''),
   GOOGLE_APPLICATION_CREDENTIALS_JSON: z.string().default(''),
+
+  // Free LLM chain (AI_PROVIDER=free_chain): each provider is used when both
+  // its key and model are set, in AI_PROVIDER_ORDER.
+  AI_PROVIDER_ORDER: z.string().default('gemini,groq,openrouter'),
+  GEMINI_API_KEY: z.string().default(''),
+  GEMINI_MODEL: z.string().default(''),
+  GROQ_API_KEY: z.string().default(''),
+  GROQ_MODEL: z.string().default(''),
+  OPENROUTER_API_KEY: z.string().default(''),
+  OPENROUTER_MODEL: z.string().default(''),
 });
 
 export const GOOGLE_DOCUMENT_AI_PROVIDER = 'google_document_ai';
+export const FREE_CHAIN_PROVIDER = 'free_chain';
+export const FREE_CHAIN_PROVIDERS = Object.freeze(['gemini', 'groq', 'openrouter']);
 
 /**
  * Build a frozen config object from an environment map.
@@ -172,7 +184,33 @@ export function loadConfig(source = process.env) {
         `Invalid configuration:\n${missing.map((name) => `  - AI_PROVIDER is set to "${aiProvider}" but ${name} is missing`).join('\n')}`,
       );
     }
-  } else if (aiConfigured) {
+  }
+
+  // Free chain: AI_PROVIDER_ORDER names the providers; one with a key but no
+  // model (or the reverse) is a startup error, one with neither is skipped.
+  const freeChainProviders = [];
+  if (aiProvider === FREE_CHAIN_PROVIDER) {
+    const order = env.AI_PROVIDER_ORDER.split(',').map((name) => name.trim().toLowerCase()).filter(Boolean);
+    const problems = [];
+    for (const name of order) {
+      if (!FREE_CHAIN_PROVIDERS.includes(name)) {
+        problems.push(`AI_PROVIDER_ORDER contains unknown provider "${name}" (allowed: ${FREE_CHAIN_PROVIDERS.join(', ')})`);
+        continue;
+      }
+      if (freeChainProviders.some((p) => p.name === name)) continue;
+      const prefix = name.toUpperCase();
+      const apiKey = env[`${prefix}_API_KEY`].trim();
+      const model = env[`${prefix}_MODEL`].trim();
+      if (apiKey && model) freeChainProviders.push(Object.freeze({ name, apiKey, model }));
+      else if (apiKey || model) problems.push(`${prefix}_API_KEY and ${prefix}_MODEL must both be set (or both left empty)`);
+    }
+    if (problems.length === 0 && freeChainProviders.length === 0) {
+      problems.push('AI_PROVIDER is set to "free_chain" but no provider in AI_PROVIDER_ORDER has both an API key and a model');
+    }
+    if (problems.length > 0) {
+      throw new Error(`Invalid configuration:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
+    }
+  } else if (aiConfigured && aiProvider !== GOOGLE_DOCUMENT_AI_PROVIDER) {
     const missing = [];
     if (!env.AI_API_KEY.trim()) missing.push('AI_API_KEY');
     if (!env.AI_MODEL.trim()) missing.push('AI_MODEL');
@@ -261,6 +299,7 @@ export function loadConfig(source = process.env) {
         ...google,
         credentialsFile: google.credentialsFile ? resolveFromRoot(google.credentialsFile) : '',
       }),
+      freeChain: Object.freeze({ providers: Object.freeze(freeChainProviders) }),
     }),
   });
 }

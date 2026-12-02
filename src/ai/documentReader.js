@@ -26,6 +26,7 @@ import { currencySchema, isoDateSchema } from '../lib/validate.js';
 import { MAX_SAFE_MINOR } from '../lib/money.js';
 import { ExtractionFailure } from './extractionFailure.js';
 import { createGoogleDocumentAiAdapter, GOOGLE_DOCUMENT_AI } from './google/documentAi.js';
+import { buildProviders, createFreeChainAdapter, FREE_CHAIN } from './llm/freeChain.js';
 
 export { ExtractionFailure };
 
@@ -33,9 +34,13 @@ export { ExtractionFailure };
  * Vendor adapters by AI_PROVIDER name. An entry is either an adapter instance
  * or a factory `(config) => adapter` built at startup (so bad credentials
  * stop startup, not the first upload).
+ *
+ * free_chain: Gemini → Groq → OpenRouter (src/ai/llm/), each skipped on
+ * 429 / 5xx / timeout in favour of the next.
  */
 export const DOCUMENT_READER_ADAPTERS = Object.freeze({
   [GOOGLE_DOCUMENT_AI]: (config) => createGoogleDocumentAiAdapter({ settings: config.ai.google }),
+  [FREE_CHAIN]: (config) => createFreeChainAdapter({ providers: buildProviders(config.ai.freeChain) }),
 });
 
 /** How long one provider call may take before the document fails. */
