@@ -87,6 +87,20 @@ export function createGeminiProvider({ apiKey, model, fetchImpl = fetch, baseUrl
       const text = json?.candidates?.[0]?.content?.parts?.map((part) => part?.text ?? '').join('') ?? '';
       return { status, text };
     },
+    /** Plain text answer to a system + user prompt (the assistant). */
+    async completeText({ system, user, signal }) {
+      const { status, json } = await postJson(fetchImpl, `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`, {
+        headers: { 'x-goog-api-key': apiKey },
+        signal,
+        body: {
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: 'user', parts: [{ text: user }] }],
+          generationConfig: { temperature: 0.2, maxOutputTokens: 400 },
+        },
+      });
+      const text = json?.candidates?.[0]?.content?.parts?.map((part) => part?.text ?? '').join('') ?? '';
+      return { status, text };
+    },
   };
 }
 
@@ -114,6 +128,22 @@ export function createOpenAiCompatibleProvider({ name, apiKey, model, baseUrl, f
               ],
             },
           ],
+        },
+      });
+      const content = json?.choices?.[0]?.message?.content;
+      const text = Array.isArray(content) ? content.map((part) => part?.text ?? '').join('') : content ?? '';
+      return { status, text };
+    },
+    /** Plain text answer to a system + user prompt (the assistant). */
+    async completeText({ system, user, signal }) {
+      const { status, json } = await postJson(fetchImpl, `${baseUrl}/chat/completions`, {
+        headers: { Authorization: `Bearer ${apiKey}`, ...extraHeaders },
+        signal,
+        body: {
+          model,
+          temperature: 0.2,
+          max_tokens: 400,
+          messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
         },
       });
       const content = json?.choices?.[0]?.message?.content;
@@ -169,6 +199,42 @@ export function createFreeChainAdapter({ providers, timeoutMs = PROVIDER_TIMEOUT
       const error = new Error(`all providers failed: ${attempts.map((a) => `${a.provider}=${a.reason}`).join(', ')}`);
       error.attempts = attempts;
       throw error;
+    },
+  };
+}
+
+/** Reasoning models may wrap their thinking in <think> tags: keep only the answer. */
+function cleanAnswer(text) {
+  return String(text ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
+/**
+ * Text chain for the assistant: the same providers, in order, asked for a
+ * plain-text answer. Resolves { text, provider, model } from the first
+ * provider that answers; throws when every provider fails. Logs provider,
+ * model, status and latency only, never the prompt, context or keys.
+ */
+export function createTextChain({ providers, timeoutMs = PROVIDER_TIMEOUT_MS, log = logger }) {
+  if (!Array.isArray(providers) || providers.length === 0) throw new Error('free_chain needs at least one provider');
+  return {
+    providers: providers.map((p) => ({ name: p.name, model: p.model })),
+    async ask({ system, user }) {
+      const failures = [];
+      for (const provider of providers) {
+        const started = Date.now();
+        try {
+          const { status, text } = await provider.completeText({ system, user, signal: AbortSignal.timeout(timeoutMs) });
+          const answer = cleanAnswer(text);
+          if (!answer) throw new ProviderError('empty_reply', status);
+          log.info('assistant call succeeded', { provider: provider.name, model: provider.model, status, latencyMs: Date.now() - started });
+          return { text: answer, provider: provider.name, model: provider.model };
+        } catch (error) {
+          const reason = error instanceof ProviderError ? error.reason : 'unexpected_error';
+          failures.push(`${provider.name}=${reason}`);
+          log.warn('assistant call failed, trying next provider', { provider: provider.name, model: provider.model, reason, status: error?.status ?? null, latencyMs: Date.now() - started });
+        }
+      }
+      throw new Error(`all providers failed: ${failures.join(', ')}`);
     },
   };
 }

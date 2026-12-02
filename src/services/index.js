@@ -19,6 +19,7 @@ import { createForecastService } from './forecasts.js';
 import { createInsightService } from './insights.js';
 import { createAnomalyService } from './anomalies.js';
 import { createAssistantService } from './assistant.js';
+import { buildProviders, createTextChain, FREE_CHAIN } from '../ai/llm/freeChain.js';
 import { createDashboardService } from './dashboard.js';
 import { createTaxService } from './tax.js';
 import { createAccountantService } from './accountants.js';
@@ -56,7 +57,11 @@ export function createServices({ db, config, overrides = {} }) {
     forecasts,
     insights,
     anomalies,
-    assistant: createAssistantService({ db, config, engine, health, forecasts, anomalies }),
+    assistant: createAssistantService({
+      db, config, engine, health, forecasts, anomalies,
+      textChain: overrides.assistantChain
+        ?? (config.ai.provider === FREE_CHAIN && config.ai.freeChain?.providers?.length ? createTextChain({ providers: buildProviders(config.ai.freeChain) }) : null),
+    }),
     dashboard: createDashboardService({ db, engine, insights, anomalies, forecasts, health }),
     tax: createTaxService({ db, engine }),
     accountants: createAccountantService({ db, engine }),

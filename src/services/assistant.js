@@ -17,8 +17,48 @@ import * as engagement from '../models/engagement.js';
 import { ASSISTANT_DISCLAIMER, SUGGESTED_QUESTIONS, matchIntent, periodPresetFor } from '../ai/assistant.js';
 import { assistantCapability } from '../ai/capabilities.js';
 import { resolveCompanyPeriod } from './periodQuery.js';
+import * as companies from '../models/companies.js';
+import * as transactions from '../models/transactions.js';
+import * as invoices from '../models/invoices.js';
+import { ASSISTANT_SYSTEM_PROMPT, assistantUserMessage, buildAssistantContext, questionLanguage } from '../ai/llm/assistantPrompt.js';
+import { logger } from '../lib/logger.js';
 
-export function createAssistantService({ db, config, engine, health, forecasts, anomalies }) {
+/** The deterministic answer could not help: the same message in the user's language. */
+const NOT_ANSWERED = {
+  uz: "Hozir bu savolga javob bera olmayman. Pul qoldig'i, daromad, xarajat, foyda, qarzlar va prognoz haqida so'rang.",
+  ru: 'Сейчас не могу ответить на этот вопрос. Спросите об остатке денег, доходах, расходах, прибыли, долгах или прогнозе.',
+};
+
+export function createAssistantService({ db, config, engine, health, forecasts, anomalies, textChain = null, log = logger, now = () => Date.now() }) {
+  // Per company and UTC day: how many language-model calls were made.
+  const callsToday = new Map();
+  const cap = config.ai?.dailyCallCapPerCompany ?? 50;
+  function takeCall(companyId) {
+    const key = `${companyId}:${new Date(now()).toISOString().slice(0, 10)}`;
+    const used = callsToday.get(key) ?? 0;
+    if (used >= cap) return false;
+    if (callsToday.size > 5000) callsToday.clear();
+    callsToday.set(key, used + 1);
+    return true;
+  }
+
+  /** The LLM answer from this company's own figures, or null (fallback). */
+  async function aiAnswer(companyId, question) {
+    if (!textChain || !takeCall(companyId)) return null;
+    try {
+      const company = companies.getCompany(db, companyId);
+      const categoryNames = new Map(categories.listCategories(db, companyId).map((category) => [category.id, category.name]));
+      const recentTransactions = transactions.listTransactions(db, companyId, { filters: {}, sort: { field: 'date', direction: 'desc' }, page: 1, limit: 15 }).items;
+      const overdueInvoices = invoices.listInvoices(db, companyId, { filters: { statuses: ['overdue'] }, sort: { field: 'dueDate', direction: 'asc' }, page: 1, limit: 5, today: todayIso() }).items;
+      const context = buildAssistantContext({ company: { ...company, id: companyId }, engine, forecasts, categoryNames, recentTransactions, overdueInvoices });
+      const reply = await textChain.ask({ system: ASSISTANT_SYSTEM_PROMPT, user: assistantUserMessage(context, question) });
+      return { text: reply.text.slice(0, 2000), provider: reply.provider, model: reply.model };
+    } catch (error) {
+      log.warn('assistant fell back to the deterministic answer', { reason: String(error?.message ?? 'unknown').slice(0, 200) });
+      return null;
+    }
+  }
+
   function answer(companyId, question) {
     const intent = matchIntent(question);
     if (intent === 'out_of_scope') {
@@ -160,11 +200,21 @@ export function createAssistantService({ db, config, engine, health, forecasts, 
   }
 
   return {
-    send(companyId, userId, question) {
-      const result = answer(companyId, question);
+    async send(companyId, userId, question) {
+      let result = answer(companyId, question);
+      let ai = null;
+      // Refusals (other companies, secrets, actions) stay deterministic; everything else goes to the model.
+      if (result.intent !== 'out_of_scope' && result.intent !== 'action') ai = await aiAnswer(companyId, question);
+      if (ai) {
+        result = { ...result, answered: true, text: ai.text };
+      } else if (!result.answered) {
+        const lang = questionLanguage(question);
+        if (lang !== 'en' && result.intent === null) result = { ...result, text: NOT_ANSWERED[lang] };
+      }
       const now = nowIsoTimestamp();
       const details = {
-        method: 'rule',
+        method: ai ? 'llm' : 'rule',
+        provider: ai ? ai.provider : null,
         intent: result.intent,
         answered: result.answered,
         period: result.period ? { start: result.period.start, end: result.period.end } : null,
@@ -176,12 +226,12 @@ export function createAssistantService({ db, config, engine, health, forecasts, 
         questionMessage: engagement.insertAssistantMessage(db, companyId, { id: newId('msg'), userId, role: 'user', content: question, details: null, now }),
         answerMessage: engagement.insertAssistantMessage(db, companyId, { id: newId('msg'), userId, role: 'assistant', content: result.text, details, now }),
       }));
-      return { data: { question: present(questionMessage), answer: present(answerMessage) }, meta: { capability: assistantCapability(config) } };
+      return { data: { question: present(questionMessage), answer: present(answerMessage) }, meta: { capability: assistantCapability(config, { llm: Boolean(textChain) }) } };
     },
 
     history(companyId, userId, { page, limit }) {
       const { items, total } = engagement.listAssistantMessages(db, companyId, userId, { page, limit });
-      return { items: items.map(present), total, capability: assistantCapability(config) };
+      return { items: items.map(present), total, capability: assistantCapability(config, { llm: Boolean(textChain) }) };
     },
 
     clear(companyId, userId) {

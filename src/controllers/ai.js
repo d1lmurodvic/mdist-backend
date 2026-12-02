@@ -31,7 +31,7 @@ export function createAiController({ services, config, schemas }) {
     updateAnomaly: (req) => services.anomalies.update(company(req), pathId(req, 'anomalyId', 'Anomaly not found.'), req.validBody),
 
     async sendMessage(req) {
-      const result = services.assistant.send(company(req), req.auth.userId, req.validBody.message);
+      const result = await services.assistant.send(company(req), req.auth.userId, req.validBody.message);
       return { status: 201, ...result };
     },
     listMessages(req) {
