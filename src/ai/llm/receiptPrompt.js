@@ -17,7 +17,9 @@ export const RECEIPT_PROMPT = `You read one photographed or scanned receipt or i
 Rules:
 - Copy only what is printed. If a field is not visible or not legible, use null. Never guess or estimate a value.
 - Amounts are numbers in the document's currency as printed (major units, e.g. 12500.50), never strings, never negative.
-- Do not compute missing amounts. Do not add up line items to fill in a total.
+- Do not add up line items to fill in a total. Do not invent amounts that are not printed.
+- VAT-inclusive prices: when the receipt says prices include VAT ("Incl. VAT", "QQS bilan", "shu jumladan QQS", "в т.ч. НДС", "including VAT"), or the printed VAT is a part of the total rather than added on top, set "prices_include_tax": true. Then total is the printed grand total, tax is the printed VAT, and subtotal = total - tax (never total + tax, never subtotal = total).
+- Line items: if a line shows only the line total (e.g. "2 x" with one amount, or a JAMI / Сумма column), put it in "line_total" and set unit_price = line_total / quantity. Never put a line total into unit_price.
 - currency: ISO 4217 code (Uzbek "so'm", "сум", "сўм" = "UZS"). null if not identifiable.
 - Dates: "YYYY-MM-DD". null if not printed.
 - document_type: "receipt" (point-of-sale / cash register / card slip) or "invoice" (bill with an invoice number or payment terms).
@@ -39,7 +41,8 @@ JSON shape:
   "subtotal": number | null,
   "tax": number | null,
   "total": number | null,
-  "line_items": [{"description": string | null, "quantity": number | null, "unit_price": number | null, "tax_rate_percent": number | null}],
+  "prices_include_tax": true | false | null,
+  "line_items": [{"description": string | null, "quantity": number | null, "unit_price": number | null, "line_total": number | null, "tax_rate_percent": number | null}],
   "suggested_category": string | null,
   "confidence": {"document_type": 0.0-1.0, "vendor": 0.0-1.0, "date": 0.0-1.0, "currency": 0.0-1.0, "subtotal": 0.0-1.0, "tax": 0.0-1.0, "total": 0.0-1.0, "line_items": 0.0-1.0}
 }`;
@@ -91,6 +94,25 @@ function basisPoints(percent) {
   return Math.abs(bp - Math.round(bp)) < 1e-6 ? Math.round(bp) : null;
 }
 
+/**
+ * The unit price of a line. When the model gave the line total, the unit price
+ * is line_total / quantity, kept only when it divides exactly into minor units;
+ * a unit price equal to the line total on a multi-quantity line is that slip.
+ */
+function unitPriceOf(line, currency) {
+  const qty = quantity(line.quantity);
+  const lineTotal = toMinorUnits(line.line_total, currency);
+  const unit = toMinorUnits(line.unit_price, currency);
+  const fromTotal = () => {
+    if (lineTotal === null || qty === null) return null;
+    const each = lineTotal / qty;
+    return Number.isInteger(each) ? { amount: each, currency } : null;
+  };
+  if (unit === null) return fromTotal();
+  if (lineTotal !== null && qty !== null && qty > 1 && unit === lineTotal) return fromTotal() ?? { amount: unit, currency };
+  return { amount: unit, currency };
+}
+
 /** Pull the first JSON object out of a model reply (tolerates ```json fences). */
 export function parseModelJson(text) {
   if (typeof text !== 'string') return null;
@@ -120,9 +142,19 @@ export function toProviderResult(reply) {
   const date = isIsoDate(reply.date) ? reply.date : null;
   const dueDate = isIsoDate(reply.due_date) ? reply.due_date : null;
 
-  const subtotal = money(reply.subtotal, currency);
   const tax = money(reply.tax, currency);
   const total = money(reply.total, currency);
+  let subtotal = money(reply.subtotal, currency);
+  let subtotalScore = confidenceOf(scores, 'subtotal');
+  // VAT already inside the total: net = total - tax, whatever the model put in
+  // subtotal (a common slip is subtotal = total, or total + tax).
+  if (reply.prices_include_tax === true && tax && total && tax.amount > 0 && tax.amount < total.amount) {
+    const net = total.amount - tax.amount;
+    if (!subtotal || subtotal.amount !== net) {
+      subtotal = { amount: net, currency };
+      subtotalScore = Math.min(confidenceOf(scores, 'total'), confidenceOf(scores, 'tax'));
+    }
+  }
 
   const lines = [];
   for (const line of Array.isArray(reply.line_items) ? reply.line_items.slice(0, MAX_LINES) : []) {
@@ -130,7 +162,7 @@ export function toProviderResult(reply) {
     const item = {
       description: clean(line.description, 500),
       quantity: quantity(line.quantity),
-      unitPrice: money(line.unit_price, currency),
+      unitPrice: unitPriceOf(line, currency),
       taxRate: basisPoints(line.tax_rate_percent),
     };
     if (item.description !== null || item.quantity !== null || item.unitPrice !== null) lines.push(item);
@@ -143,7 +175,7 @@ export function toProviderResult(reply) {
     date: found(date, scores, 'date'),
     dueDate: found(dueDate, scores, 'due_date'),
     currency: found(currency, scores, 'currency'),
-    subtotal: found(subtotal, scores, 'subtotal'),
+    subtotal: subtotal === null ? MISSING : { value: subtotal, confidence: subtotalScore },
     tax: found(tax, scores, 'tax'),
     total: found(total, scores, 'total'),
     vendor: found(clean(reply.vendor, 200), scores, 'vendor'),

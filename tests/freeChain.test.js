@@ -120,6 +120,27 @@ test('mapping: nothing is invented, mismatched totals are sent to review', () =>
   assert.equal(toProviderResult('not json'), null);
 });
 
+test('mapping: VAT-inclusive receipt gives subtotal = total - tax; line total gives unit price', () => {
+  // The model copied the grand total into subtotal on an "Incl. VAT" receipt.
+  const inclusive = toProviderResult({
+    ...REPLY, prices_include_tax: true, subtotal: 112000, tax: 12000, total: 112000,
+    line_items: [{ description: 'Osh', quantity: 2, unit_price: 90000, line_total: 90000 }, { description: 'Choy', quantity: 3, line_total: 24000 }],
+  });
+  assert.deepEqual(inclusive.subtotal.value, { amount: 100000, currency: 'UZS' });
+  assert.equal(inclusive.subtotal.confidence, 0.9); // min(total, tax)
+  assert.deepEqual(inclusive.total.value, { amount: 112000, currency: 'UZS' });
+  assert.ok(inclusive.total.confidence > 0.5); // adds up now, not sent to review
+  assert.deepEqual(inclusive.lineItems.value.map((line) => line.unitPrice.amount), [45000, 8000]);
+  assert.ok(providerResultSchema.safeParse(inclusive).success);
+
+  // A correct subtotal is kept as printed; without the flag nothing is derived.
+  assert.equal(toProviderResult({ ...REPLY, prices_include_tax: true }).subtotal.confidence, 0.9);
+  assert.deepEqual(toProviderResult({ ...REPLY, subtotal: null }).subtotal, { value: null, confidence: null });
+  // A line total that does not divide exactly is not turned into a price.
+  const odd = toProviderResult({ ...REPLY, line_items: [{ description: 'x', quantity: 3, line_total: 10000 }] });
+  assert.equal(odd.lineItems.value[0].unitPrice, null);
+});
+
 test('config: free_chain needs key and model together, in AI_PROVIDER_ORDER', () => {
   assert.throws(() => loadConfig({ NODE_ENV: 'test', AI_PROVIDER: 'free_chain' }), /no provider in AI_PROVIDER_ORDER/);
   assert.throws(() => loadConfig({ NODE_ENV: 'test', AI_PROVIDER: 'free_chain', GROQ_API_KEY: 'k' }), /GROQ_API_KEY and GROQ_MODEL/);
